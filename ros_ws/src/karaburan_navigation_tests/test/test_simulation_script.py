@@ -1,7 +1,9 @@
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
+import time
 
 
 def test_colcon_execution_error_cannot_be_hidden_by_old_passing_xml(tmp_path):
@@ -35,3 +37,34 @@ def test_colcon_execution_error_cannot_be_hidden_by_old_passing_xml(tmp_path):
         ['bash', str(scripts / source.name), str(tmp_path / 'results')],
         env=environment, capture_output=True, text=True, timeout=15)
     assert result.returncode == 1, result.stdout + result.stderr
+
+
+def test_teardown_kills_a_gazebo_child_after_its_launch_parent_exits(tmp_path):
+    source = (Path(__file__).parents[1] / 'scripts' / 'run_maneuver_tests.sh').read_text()
+    cleanup = source[source.index('stop_group() {'):source.index('\nstop_simulation() {')]
+    pid_file = tmp_path / 'child.pid'
+    # Model Gazebo ignoring TERM while its launch parent exits promptly.
+    launch = subprocess.Popen([
+        'bash', '-c',
+        'trap "exit 0" TERM\n'
+        'bash -c \'trap "" TERM; echo $$ > "$1"; exec sleep 60\' child "$1" &\n'
+        'wait\n', 'launch', str(pid_file),
+    ], start_new_session=True)
+    try:
+        deadline = time.monotonic() + 3.0
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        child_pid = int(pid_file.read_text())
+        result = subprocess.run(
+            ['bash', '-c', cleanup + '\nstop_group "$1"', 'cleanup', str(launch.pid)],
+            capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, result.stdout + result.stderr
+        launch.wait(timeout=2.0)
+        child_status = Path(f'/proc/{child_pid}/stat')
+        assert not child_status.exists() or child_status.read_text().split()[2] == 'Z'
+    finally:
+        try:
+            os.killpg(launch.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        launch.wait(timeout=2.0)

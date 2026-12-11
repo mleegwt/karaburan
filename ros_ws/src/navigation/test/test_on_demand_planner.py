@@ -117,3 +117,48 @@ def test_shutdown_prevents_starting_another_native_process():
     closing.set()
     with pytest.raises(PlanningCanceled):
         OnDemandPlanner.start_process(SimpleNamespace(closing=closing))
+
+
+def test_request_io_stops_callbacks_before_destroying_handles():
+    rclpy.init()
+    owner = OnDemandPlanner()
+    entered, release, closed = threading.Event(), threading.Event(), threading.Event()
+    cleanup = None
+
+    def blocked_callback():
+        entered.set()
+        release.wait(timeout=5.0)
+
+    def close_io():
+        owner.close_io()
+        closed.set()
+
+    try:
+        owner.open_io()
+        worker = owner.io_thread
+        # Request entities belong to a separate executor, so destruction cannot
+        # race the long-lived coordinator's wait-set construction.
+        assert owner.scan_sub in owner.io_node.subscriptions
+        assert owner.scan_sub not in owner.subscriptions
+        owner.io_node.create_timer(0.001, blocked_callback)
+        assert entered.wait(timeout=3.0)
+        cleanup = threading.Thread(target=close_io)
+        cleanup.start()
+        assert not closed.wait(timeout=0.1)
+        release.set()
+        cleanup.join(timeout=3.0)
+        assert closed.is_set()
+        assert not worker.is_alive()
+        assert owner.io_node is owner.io_executor is owner.io_thread is None
+        # Rapid cold restart / teardown must not leave a destroyed waitable in
+        # either executor, including when no sensor callback has arrived yet.
+        for _ in range(5):
+            owner.open_io()
+            owner.close_io()
+    finally:
+        release.set()
+        if cleanup:
+            cleanup.join(timeout=5.0)
+        owner.close_io()
+        owner.destroy_node()
+        rclpy.shutdown()

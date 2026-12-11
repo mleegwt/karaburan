@@ -24,15 +24,26 @@ status=0
 launch_pid=''
 runner_pid=''
 
+stop_group() {
+  local group="$1"
+  local deadline=$((SECONDS + 8))
+  # A launch leader can exit before Gazebo. Drain the group even if its leader
+  # has already gone; otherwise orphan simulators accumulate between runs.
+  kill -TERM -- "-$group" 2>/dev/null || true
+  while kill -0 -- "-$group" 2>/dev/null && (( SECONDS < deadline )); do
+    sleep 0.1
+  done
+  kill -KILL -- "-$group" 2>/dev/null || true
+  wait "$group" 2>/dev/null || true
+}
+
 stop_simulation() {
-  if [[ -n "$runner_pid" ]] && kill -0 "$runner_pid" 2>/dev/null; then
-    kill -TERM -- "-$runner_pid" 2>/dev/null || true
-    wait "$runner_pid" 2>/dev/null || true
+  if [[ -n "$runner_pid" ]]; then
+    stop_group "$runner_pid"
   fi
   runner_pid=''
-  if [[ -n "$launch_pid" ]] && kill -0 "$launch_pid" 2>/dev/null; then
-    kill -TERM -- "-$launch_pid" 2>/dev/null || true
-    wait "$launch_pid" 2>/dev/null || true
+  if [[ -n "$launch_pid" ]]; then
+    stop_group "$launch_pid"
   fi
   launch_pid=''
 }

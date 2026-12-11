@@ -205,6 +205,14 @@ endpoint remains `/close_quarters/compute_path_to_pose`; JSON diagnostics on
 `/close_quarters/status` expose the generation, native PID, map evidence, and
 final stopped state.
 
+Each request also owns a temporary ROS I/O node and executor thread inside the
+existing controller process. Cleanup stops and joins this executor before
+destroying its subscriptions, TF listener and action client. This prevents a
+canceled cold start from racing the long-lived coordinator's wait set. The
+regression suite exercises blocked-callback cleanup and repeated cold restarts.
+Scenario teardown also drains the complete launch process group so that a
+Gazebo child cannot remain running after its launch parent exits.
+
 ## CI policy
 
 The deterministic metric tests run in every normal `colcon test` and therefore

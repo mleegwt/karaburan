@@ -27,6 +27,7 @@ from navigation.planner_readiness import (
 import rclpy
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
@@ -78,6 +79,7 @@ class OnDemandPlanner(Node):
         self.map_sub = None
         self.raw_client = None
         self.lifecycle_client = None
+        self.io_node = self.io_executor = self.io_thread = None
         self.status_pub = self.create_publisher(
             String, '/close_quarters/status', QoSProfile(
                 depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -267,23 +269,32 @@ class OnDemandPlanner(Node):
             self.pending_scans.clear()
             self.scan_count = self.map_count = 0
             self.last_scan_ns = self.last_map_ns = 0
+        # A request owns its executor as well as its entities. Stop that
+        # executor before destroying subscriptions: the shared action executor
+        # must never build a wait set containing handles being destroyed.
+        self.io_node = Node('tight_planner_request_io', use_global_arguments=False)
+        self.io_executor = SingleThreadedExecutor(context=self.context)
+        self.io_executor.add_node(self.io_node)
         self.buffer = Buffer()
-        self.listener = TransformListener(self.buffer, self)
+        self.listener = TransformListener(self.buffer, self.io_node)
         generation = self.generation
-        self.scan_sub = self.create_subscription(
+        self.scan_sub = self.io_node.create_subscription(
             LaserScan, '/scan', lambda msg: self.scan_callback(msg, generation),
             qos_profile_sensor_data, callback_group=self.group)
-        self.map_sub = self.create_subscription(
+        self.map_sub = self.io_node.create_subscription(
             Costmap, '/close_quarters/global_costmap/costmap_raw',
             lambda msg: self.map_callback(msg, generation), QoSProfile(
                 depth=1, reliability=ReliabilityPolicy.RELIABLE,
                 durability=DurabilityPolicy.VOLATILE), callback_group=self.group)
         self.raw_client = ActionClient(
-            self, ComputePathToPose, '/close_quarters/internal_compute_path_to_pose',
+            self.io_node, ComputePathToPose, '/close_quarters/internal_compute_path_to_pose',
             callback_group=self.group)
-        self.lifecycle_client = self.create_client(
+        self.lifecycle_client = self.io_node.create_client(
             ChangeState, '/close_quarters/planner_server/change_state',
             callback_group=self.group)
+        self.io_thread = threading.Thread(
+            target=self.io_executor.spin, name='tight-planner-request-io', daemon=True)
+        self.io_thread.start()
 
     def activate_process(self, handle, deadline):
         while not self.lifecycle_client.service_is_ready():
@@ -298,20 +309,20 @@ class OnDemandPlanner(Node):
                 raise RuntimeError(f'Tight planner lifecycle transition {transition} failed')
 
     def close_io(self):
-        for attribute in ('scan_sub', 'map_sub'):
-            subscription = getattr(self, attribute)
-            setattr(self, attribute, None)
-            if subscription:
-                self.destroy_subscription(subscription)
-        if self.listener:
-            self.listener.unregister()
-            self.listener = self.buffer = None
-        if self.raw_client:
-            self.raw_client.destroy()
-            self.raw_client = None
-        if self.lifecycle_client:
-            self.destroy_client(self.lifecycle_client)
-            self.lifecycle_client = None
+        if self.io_executor:
+            self.io_executor.shutdown()
+        if self.io_thread:
+            self.io_thread.join()
+        if self.io_node:
+            if self.listener:
+                self.listener.unregister()
+            if self.raw_client:
+                self.raw_client.destroy()
+            self.io_node.destroy_node()
+        self.io_node = self.io_executor = self.io_thread = None
+        self.scan_sub = self.map_sub = None
+        self.listener = self.buffer = None
+        self.raw_client = self.lifecycle_client = None
         with self.data_lock:
             self.scan = self.costmap = None
             self.scan_history.clear()
