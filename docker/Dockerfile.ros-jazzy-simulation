@@ -1,0 +1,32 @@
+FROM ros:jazzy-ros-base
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LIBGL_ALWAYS_SOFTWARE=1 \
+    GALLIUM_DRIVER=llvmpipe \
+    LP_NUM_THREADS=2 \
+    FASTDDS_BUILTIN_TRANSPORTS=UDPv4 \
+    RCUTILS_COLORIZED_OUTPUT=0 \
+    PY_COLORS=0 \
+    TERM=dumb
+
+# Xvfb + Mesa provide an actual OpenGL renderer for Gazebo's GPU lidar on
+# ordinary hosted GitHub runners. No host GPU or desktop session is required.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        python3-colcon-common-extensions python3-pytest python3-pip \
+        python3-easydict python3-serial python3-smbus2 \
+        ros-jazzy-geographic-msgs ros-jazzy-navigation2 ros-jazzy-nav2-bringup \
+        ros-jazzy-robot-localization ros-jazzy-slam-toolbox \
+        ros-jazzy-ros-gz ros-jazzy-rosbag2-storage-mcap \
+        ros-jazzy-rosidl-default-generators \
+        xvfb xauth mesa-utils libgl1-mesa-dri \
+    && rm -rf /var/lib/apt/lists/*
+RUN python3 -m pip install --break-system-packages --no-cache-dir junit2html==31.1.4
+
+WORKDIR /karaburan/ros_ws
+COPY ros_ws/src ./src
+SHELL ["/bin/bash", "-c"]
+RUN source /opt/ros/jazzy/setup.bash && colcon build --event-handlers console_direct+
+COPY docker/simulation-test.sh /usr/local/bin/karaburan-simulation-test
+RUN chmod +x /usr/local/bin/karaburan-simulation-test
+CMD ["/usr/local/bin/karaburan-simulation-test"]

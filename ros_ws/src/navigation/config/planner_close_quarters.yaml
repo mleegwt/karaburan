@@ -31,6 +31,9 @@
     width: 100
     height: 100
     resolution: 0.2
+    update_frequency: 5.0
+    publish_frequency: 5.0
+    always_send_full_costmap: true
     transform_tolerance: 0.5
     footprint: "[[0.28, 0.15], [0.28, -0.15], [-0.28, -0.15], [-0.28, 0.15]]"
     footprint_padding: 0.02

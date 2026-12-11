@@ -36,9 +36,11 @@ def test_navigation_uses_external_slam_lifecycle_and_shortest_path_planner():
     assert 'angle_quantization_bins: 100' in planner
     assert 'angle_quantization_bins: 72' in close_quarters
     assert 'resolution: 0.2' in close_quarters
-    assert "namespace='close_quarters'" in launch
+    assert "namespace='close_quarters'" not in launch
     assert 'planner_close_quarters.yaml' in (PACKAGE_DIR / 'setup.py').read_text()
-    assert "'node_names': ['planner_server']" in launch
+    reverse = (PACKAGE_DIR / 'navigation' / 'reverse_arc_controller.py').read_text()
+    assert 'OnDemandPlanner(' in reverse
+    assert 'MultiThreadedExecutor' in reverse
     assert "'close_quarters/planner_server'," not in managed_nodes
     assert 'analytic_expansion_max_length: 40.0' in planner
     assert 'smooth_path: false' in planner

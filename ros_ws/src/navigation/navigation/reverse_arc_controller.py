@@ -3,6 +3,7 @@ import math
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 import rclpy
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import LaserScan
 
@@ -506,9 +507,17 @@ class ReverseArcController(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = ReverseArcController()
+    from navigation.on_demand_planner import OnDemandPlanner
+    planner = OnDemandPlanner(use_sim_time=node.get_parameter('use_sim_time').value)
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
+    executor.add_node(planner)
     try:
-        rclpy.spin(node)
+        executor.spin()
     finally:
+        planner.close()
+        executor.shutdown()
+        planner.destroy_node()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

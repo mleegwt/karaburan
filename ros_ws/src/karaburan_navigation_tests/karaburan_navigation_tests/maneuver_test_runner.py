@@ -30,6 +30,7 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Imu
+from std_msgs.msg import String
 
 
 SCENARIOS = (
@@ -41,6 +42,7 @@ SCENARIOS = (
     'follow_arc_right',
     'planner_direct',
     'planner_island',
+    'planner_on_demand',
     'island_navigation',
     'open_obstacle_port',
     'open_obstacle_starboard',
@@ -99,6 +101,7 @@ class ManeuverTestNode(Node):
         self.maximum_plan_length = None
         self.global_costmap = None
         self.invalid_state_received = False
+        self.planner_states = []
         self.command_pub = self.create_publisher(Twist, '/cmd_vel_nav', 10)
         self.planner_command_pub = self.create_publisher(
             Twist, '/cmd_vel_planner', 10)
@@ -115,6 +118,9 @@ class ManeuverTestNode(Node):
             OccupancyGrid, '/global_costmap/costmap',
             self.global_costmap_callback, costmap_qos)
         self.create_subscription(Imu, '/imu/data', self.imu_callback, 10)
+        self.create_subscription(
+            String, '/close_quarters/status',
+            lambda msg: self.planner_states.append(json.loads(msg.data)), costmap_qos)
         self.follow_client = ActionClient(self, FollowPath, '/follow_path')
         self.navigate_client = ActionClient(
             self, NavigateToPose, '/navigate_to_pose')
@@ -235,10 +241,11 @@ class ManeuverTestNode(Node):
             return False
         return result_future.result().status == GoalStatus.STATUS_SUCCEEDED
 
-    def compute_path(self, goal, timeout=15.0):
-        if not self.planner_client.wait_for_server(timeout_sec=15.0):
+    def compute_path(self, goal, timeout=15.0, client=None):
+        client = client or self.planner_client
+        if not client.wait_for_server(timeout_sec=15.0):
             raise RuntimeError('Planner action server is unavailable')
-        goal_future = self.planner_client.send_goal_async(goal)
+        goal_future = client.send_goal_async(goal)
         self._spin_until(goal_future, 10.0)
         goal_handle = goal_future.result()
         if goal_handle is None or not goal_handle.accepted:
@@ -494,6 +501,95 @@ def planner_island(node):
     return report
 
 
+def planner_on_demand(node):
+    """Cold-start twice with a new obstacle, then test cancel/failure cleanup."""
+    node.markers = [
+        {'x': 1.5, 'y': -0.45, 'width': 1.0, 'height': 1.0, 'label': 'new obstacle'},
+        {'x': 8.0, 'y': 0.0, 'label': 'goal'},
+    ]
+    discovery_deadline = time.monotonic() + 5.0
+    while not node.planner_states and time.monotonic() < discovery_deadline:
+        node.spin_for(0.1)
+    idle_before = bool(node.planner_states) and all(
+        state['pid'] == 0 for state in node.planner_states)
+    _spawn_block(-0.45)
+    node.spin_for(2.0)
+    client = ActionClient(node, ComputePathToPose, '/close_quarters/compute_path_to_pose')
+    goal = ComputePathToPose.Goal()
+    goal.start.header.frame_id = goal.goal.header.frame_id = 'map'
+    goal.start.pose = node.current_pose()
+    goal.goal.pose.position.x = 8.0
+    goal.goal.pose.orientation.w = 1.0
+    goal.planner_id = 'GridBased'
+    goal.use_start = True
+    plans = []
+    cleanup_checks = []
+
+    def stopped():
+        node.spin_for(0.2)
+        pids = {state['pid'] for state in node.planner_states if state['pid']}
+        return (node.planner_states[-1]['state'] == 'idle'
+                and node.planner_states[-1]['pid'] == 0
+                and all(not FilePath(f'/proc/{pid}').exists() for pid in pids))
+
+    for _ in range(2):
+        path = node.compute_path(goal, timeout=25.0, client=client)
+        points = [{'x': p.pose.position.x, 'y': p.pose.position.y} for p in path.poses]
+        plans.append(obstacle_plan_report(
+            points, (goal.start.pose.position.x, goal.start.pose.position.y),
+            yaw_from_quaternion(goal.start.pose.orientation), node.markers[0]))
+        node.reference_path = points
+        cleanup_checks.append(stopped())
+    states_after_success = list(node.planner_states)
+    request = client.send_goal_async(goal)
+    node._spin_until(request, 5.0)
+    handle = request.result()
+    if handle is None or not handle.accepted:
+        raise RuntimeError('On-demand cancellation request was rejected')
+    response = handle.get_result_async()
+    generation = max(state['generation'] for state in states_after_success)
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        node.spin_for(0.05)
+        if any(s['generation'] > generation and s['pid'] for s in node.planner_states):
+            break
+    canceled = handle.cancel_goal_async()
+    node._spin_until(canceled, 5.0)
+    node._spin_until(response, 10.0)
+    cancel_ok = response.done() and response.result().status == GoalStatus.STATUS_CANCELED
+    cancel_stopped = stopped()
+    goal.planner_id = 'intentionally_missing_planner'
+    request = client.send_goal_async(goal)
+    node._spin_until(request, 5.0)
+    handle = request.result()
+    if handle is None or not handle.accepted:
+        raise RuntimeError('On-demand failure test request was rejected')
+    response = handle.get_result_async()
+    node._spin_until(response, 25.0)
+    failure_ok = (
+        response.done() and response.result().status == GoalStatus.STATUS_ABORTED
+        and response.result().result.error_code == ComputePathToPose.Result.INVALID_PLANNER)
+    failure_stopped = stopped()
+    planning_states = [s for s in states_after_success if s['state'] == 'planning']
+    generations = {s['generation'] for s in planning_states}
+    checks = {
+        'on_demand_idle': idle_before,
+        'on_demand_obstacle': all(plan['passed'] for plan in plans),
+        'on_demand_restarts': len(generations) == 2,
+        'on_demand_fresh_map': bool(planning_states) and all(
+            s['scans'] >= 2 and s['maps'] >= 2
+            and s['started_stamp'] < s['scan_stamp'] <= s['map_stamp']
+            for s in planning_states),
+        'on_demand_stopped': all(cleanup_checks),
+        'on_demand_cancel': cancel_ok and cancel_stopped,
+        'on_demand_failure': failure_ok and failure_stopped,
+    }
+    client.destroy()
+    return {'passed': all(checks.values()), 'checks': checks, 'metrics': {
+        'states': node.planner_states, 'plans': [p['metrics'] for p in plans],
+    }}
+
+
 def island_navigation(node):
     """Navigate the same smooth island route and verify path tracking."""
     island = (8.0, 0.0)
@@ -675,6 +771,8 @@ def execute(node, scenario):
         return planner_direct(node)
     if scenario == 'planner_island':
         return planner_island(node)
+    if scenario == 'planner_on_demand':
+        return planner_on_demand(node)
     if scenario == 'island_navigation':
         return island_navigation(node)
     if scenario == 'open_obstacle_port':

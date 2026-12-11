@@ -4,10 +4,15 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         python3-colcon-common-extensions \
+        python3-easydict \
+        python3-numpy \
         python3-pip \
+        python3-pytest \
         python3-serial \
+        python3-smbus2 \
         ros-jazzy-geographic-msgs \
         ros-jazzy-nav2-msgs \
+        ros-jazzy-tf2-ros-py \
         ros-jazzy-rosbag2-storage-mcap \
         ros-jazzy-rosidl-default-generators \
     && rm -rf /var/lib/apt/lists/*

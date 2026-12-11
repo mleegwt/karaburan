@@ -72,8 +72,8 @@ It has no external assets and does not need a running ROS graph or web server.
 
 ## Run every navigation test in one report
 
-Run all manoeuvre scenarios and the normal `karaburan_navigation_tests`
-package tests with one command:
+Run all manoeuvre scenarios and the normal `karaburan_navigation_tests`,
+`navigation`, and `karaburan_simulation` package tests with one command:
 
 ```bash
 bash install/karaburan_navigation_tests/share/karaburan_navigation_tests/scripts/run_simulation_tests.sh
@@ -87,11 +87,11 @@ workspace and creates exactly one flat directory there named
 JSON traces, and plain-text logs. No result subdirectories are created. A
 failing test or missing result makes the command exit with status `1`.
 
-If repeated simulator launches report Fast DDS shared-memory errors or lose a
-lifecycle service response, run with UDP transport:
+Repeated simulator launches default to UDP transport to avoid stale Fast DDS
+shared-memory state. Override the transport explicitly when investigating DDS:
 
 ```bash
-FASTDDS_BUILTIN_TRANSPORTS=UDPv4 bash install/karaburan_navigation_tests/share/karaburan_navigation_tests/scripts/run_simulation_tests.sh
+FASTDDS_BUILTIN_TRANSPORTS=DEFAULT bash install/karaburan_navigation_tests/share/karaburan_navigation_tests/scripts/run_simulation_tests.sh
 ```
 
 This changes only the test process transport, using the documented
@@ -127,6 +127,11 @@ for a route-planning defect:
   actual starting position and bow course are passed to the planner and
   checked against the returned departure. Course steps must remain within
   15 degrees over the existing 0.50-metre measurement spans.
+- `planner_on_demand`: inserts an obstacle while the tight planner is absent,
+  then requests two cold-start paths. Both paths must clear the obstacle and
+  use fresh post-start sensor/map evidence. The native process must be reaped
+  before each result. A canceled request and an intentionally invalid planner
+  request must also finish with no remaining native process.
 - `island_navigation`: sails that island route and checks endpoint,
   cross-track error, forward-only motion, efficiency, and heel angle.
 - `open_obstacle_port` and `open_obstacle_starboard`: mirrored isolated blocks
@@ -181,15 +186,45 @@ tighter departures beside a quay or block. The finer global grid uses four
 times as many cells as the previous 0.20-metre grid; runtime and memory on the
 Pi 3 still need hardware measurement, including the second planner process.
 
+The tight planner is started only when its action is called. A lightweight
+coordinator shares the existing reverse-controller Python process; there is no
+idle native tight planner, lifecycle-manager process, or additional Python
+interpreter. Each request configures and activates an isolated native planner,
+then stops and reaps it before returning success, failure, or cancellation.
+Only one tight-planning request is accepted at a time; startup, sensor readiness,
+and planning have a bounded 20-second wall deadline.
+
+The coordinator retains lidar messages until their timestamped TF transform
+arrives. It pairs the slower full costmap publications with preceding fresh
+scans, requires at least two post-start scans and map frames, and verifies that
+the latest marking endpoints are represented by occupied map cells. Empty
+water scans remain valid; malformed or stale scans do not. Before publishing a
+path, it independently checks the full padded hull sweep against the latest
+laser endpoints. Raw startup paths stay on a private topic. The public action
+endpoint remains `/close_quarters/compute_path_to_pose`; JSON diagnostics on
+`/close_quarters/status` expose the generation, native PID, map evidence, and
+final stopped state.
+
 ## CI policy
 
 The deterministic metric tests run in every normal `colcon test` and therefore
 in the existing GitHub Actions job. They verify thresholds and ensure that a
 recorded circle fails.
 
-The complete Gazebo set is deliberately not a required push check. It needs the
-Gazebo/Nav2 runtime, is sensitive to runner performance, and is substantially
-more expensive than the current ROS base build. Run it on the simulation
-machine while the controller is being tuned. Its non-zero exit status and
-`junit.xml` are ready for a dedicated scheduled or manually dispatched CI job;
-the deterministic report-generator tests remain part of every push check.
+Every push also runs the complete Gazebo set in the `gazebo_simulation` job.
+The job builds `docker/Dockerfile.ros-jazzy-simulation`, uses Mesa llvmpipe and
+Xvfb for real software OpenGL rendering (including the GPU lidar), and requires
+no host GPU. It uses four CPUs and an 8 GiB container limit on the public Linux
+runner. A failed scenario or missing result fails the job. The single HTML
+report, original and merged JUnit files, logs, and every passed/failed SVG are
+uploaded together, including when tests fail. The ordinary package/lint job
+continues to run separately.
+
+Reproduce the GitHub environment from the repository root:
+
+```bash
+repository_root="$(git rev-parse --show-toplevel)"
+docker build --pull -f docker/Dockerfile.ros-jazzy-simulation -t karaburan-simulation-test .
+docker run --rm --init --cpus=4 --memory=8g --shm-size=512m \
+  -v "$repository_root/simulation-results:/results" karaburan-simulation-test
+```

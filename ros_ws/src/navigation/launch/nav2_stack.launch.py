@@ -41,11 +41,6 @@ def generate_launch_description():
         'config',
         'planner_server.yaml'
     )
-    close_quarters_yaml = os.path.join(
-        get_package_share_directory('navigation'),
-        'config',
-        'planner_close_quarters.yaml'
-    )
     behavior_yaml = os.path.join(
         get_package_share_directory('navigation'),
         'config',
@@ -155,17 +150,6 @@ def generate_launch_description():
             ],
             output='log'
         ),
-        # Smac Hybrid shares static motion tables inside one process. Keep
-        # planners with different radii and heading grids in separate servers.
-        LifecycleNode(
-            package='nav2_planner',
-            executable='planner_server',
-            name='planner_server',
-            namespace='close_quarters',
-            parameters=[close_quarters_yaml, {'use_sim_time': use_sim_time}],
-            remappings=[('/close_quarters/plan', '/plan')],
-            output='log',
-        ),
         LifecycleNode(
             package='nav2_behaviors',
             executable='behavior_server',
@@ -260,18 +244,6 @@ def generate_launch_description():
             condition=UnlessCondition(slam_enabled),
         ),
     ]
-
-    nodes.append(Node(
-        package='nav2_lifecycle_manager',
-        executable='lifecycle_manager',
-        name='lifecycle_manager',
-        namespace='close_quarters',
-        parameters=[{
-            'autostart': True,
-            'node_names': ['planner_server'],
-        }],
-        output='log',
-    ))
 
     launch_actions = [
         DeclareLaunchArgument(

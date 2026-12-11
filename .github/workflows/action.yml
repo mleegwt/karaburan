@@ -1,5 +1,5 @@
 name: ROS2 Jazzy Build
-on: push
+on: [push, workflow_dispatch]
 
 permissions:
   contents: read
@@ -33,12 +33,6 @@ jobs:
           rosdep update
       - uses: ros-tooling/action-ros-ci@v0.3
         with:
-          colcon-defaults: |
-            {
-              "test": {
-                "packages-skip": ["mpu9250"]
-              }
-            }
           package-name: >-
             karaburan_msgs
             boatcontrol
@@ -54,3 +48,32 @@ jobs:
             vl53l0x
             bt785
           target-ros2-distro: jazzy
+
+  gazebo_simulation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Build Gazebo and software-rendering test environment
+        run: docker build --pull -f docker/Dockerfile.ros-jazzy-simulation -t karaburan-simulation-test .
+      - name: Run the complete Gazebo navigation suite
+        run: |
+          mkdir -p simulation-results
+          docker run --rm --init --cpus=4 --memory=8g --shm-size=512m \
+            -v "$GITHUB_WORKSPACE/simulation-results:/results" \
+            karaburan-simulation-test
+      - name: Locate the single report directory
+        id: results
+        if: always()
+        run: |
+          result_dir="$(find simulation-results -mindepth 1 -maxdepth 1 -type d -name 'test-results-*' -print -quit)"
+          echo "directory=$result_dir" >> "$GITHUB_OUTPUT"
+      - name: Upload HTML, JUnit, logs and all evidence
+        if: always() && steps.results.outputs.directory != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: gazebo-navigation-results
+          path: ${{ steps.results.outputs.directory }}/
+          if-no-files-found: error

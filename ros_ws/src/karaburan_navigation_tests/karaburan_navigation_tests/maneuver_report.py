@@ -19,6 +19,7 @@ SCENARIOS = (
     'follow_straight', 'follow_arc_left', 'follow_arc_right',
     'planner_direct',
     'planner_island',
+    'planner_on_demand',
     'island_navigation',
     'open_obstacle_port', 'open_obstacle_starboard',
     'harbour_reverse_stern_port', 'harbour_reverse_stern_starboard',
@@ -27,6 +28,13 @@ SCENARIOS = (
     'harbour_dock_straight',
 )
 CHECK_REQUIREMENTS = {
+    'on_demand_idle': 'no native fallback process may exist before a request',
+    'on_demand_obstacle': 'both cold-start paths must clear the newly inserted obstacle',
+    'on_demand_restarts': 'each request must start a new isolated planner generation',
+    'on_demand_fresh_map': 'fresh post-start scans must be reflected in new costmap frames',
+    'on_demand_stopped': 'the native process must be reaped before each successful result',
+    'on_demand_cancel': 'cancellation must finish and reap the native process',
+    'on_demand_failure': 'planner failure must propagate and reap the native process',
     'planner_start_matches': 'each plan must begin within 0.30 m of its actual request pose',
     'planner_obstacle_clearance': 'the complete planned hull sweep must clear the obstacle',
     'planner_departure_course': (

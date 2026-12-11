@@ -61,10 +61,10 @@ def test_repeatable_maneuver_suite_is_installed_and_headless():
     assert 'result_parent="${1:-$repository_root}"' in simulation_script
     assert 'bash "$script_dir/run_maneuver_tests.sh"' in simulation_script
     assert '--packages-select karaburan_navigation_tests' in simulation_script
-    assert (
-        'karaburan_simulation karaburan_navigation_tests'
-        not in simulation_script
-    )
+    assert 'karaburan_navigation_tests navigation karaburan_simulation' in simulation_script
+    assert '--test-result-base' in simulation_script
+    assert 'navigation.junit.xml' in simulation_script
+    assert 'karaburan_simulation.junit.xml' in simulation_script
     assert 'colcon test' in simulation_script
     assert 'junit_html_report' in simulation_script
     test_world = (PACKAGE_DIR / 'scenarios' / 'maneuver_test_world.sdf').read_text()

@@ -29,8 +29,11 @@ set +e
   cd "$workspace_root"
   RCUTILS_COLORIZED_OUTPUT=0 PY_COLORS=0 TERM=dumb \
     colcon test \
-      --packages-select karaburan_navigation_tests \
-      --event-handlers console_direct+
+      --packages-select karaburan_navigation_tests navigation karaburan_simulation \
+      --event-handlers console_direct+ || exit 1
+  for package in karaburan_navigation_tests navigation karaburan_simulation; do
+    colcon test-result --test-result-base "$workspace_root/build/$package" --verbose || exit 1
+  done
 ) >"$report_root/colcon.log" 2>&1
 colcon_status=$?
 set -e
@@ -38,14 +41,17 @@ if [[ $colcon_status -ne 0 ]]; then
   status=1
 fi
 
-if ! cp "$workspace_root/build/karaburan_navigation_tests/pytest.xml" \
-  "$report_root/karaburan_navigation_tests.junit.xml"; then
-  status=1
-fi
+for package in karaburan_navigation_tests navigation karaburan_simulation; do
+  if ! cp "$workspace_root/build/$package/pytest.xml" "$report_root/$package.junit.xml"; then
+    status=1
+  fi
+done
 
 ros2 run karaburan_navigation_tests junit_html_report \
   --input "$report_root/maneuver.junit.xml" \
   --input "$report_root/karaburan_navigation_tests.junit.xml" \
+  --input "$report_root/navigation.junit.xml" \
+  --input "$report_root/karaburan_simulation.junit.xml" \
   --output-xml "$report_root/junit.xml" \
   --output-html "$report_root/report.html"
 
